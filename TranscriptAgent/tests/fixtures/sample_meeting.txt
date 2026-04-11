@@ -1,0 +1,5 @@
+00:00:01 Quan: We should keep agents independent and callable from an orchestrator.
+00:01:10 Santiago: Do we have a formal data dictionary?
+00:01:25 Quan: No formal MDM today, but governance needs a catalog.
+00:03:00 Quan: Decision confirmed: LangGraph remains our framework.
+00:04:45 JK: Next step action owner David will draft governance options.

@@ -1,0 +1,27 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(slots=True)
+class Settings:
+    data_dir: Path = Path(os.getenv("DATA_DIR", "./data"))
+    db_path: Path = Path(os.getenv("DB_PATH", "./data/knowledge.db"))
+    graph_path: Path = Path(os.getenv("GRAPH_PATH", "./data/graph.json"))
+    vector_db_path: Path = Path(os.getenv("VECTOR_DB_PATH", "./data/vector.db"))
+    output_dir: Path = Path(os.getenv("OUTPUT_DIR", "./data/outputs"))
+    half_life_days: int = int(os.getenv("HALF_LIFE_DAYS", "30"))
+
+    def ensure_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "inbox").mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "processed").mkdir(parents=True, exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+
+def load_settings() -> Settings:
+    settings = Settings()
+    settings.ensure_dirs()
+    return settings
