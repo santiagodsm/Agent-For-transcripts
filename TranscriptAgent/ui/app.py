@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import httpx
 import chainlit as cl
-from chainlit import user_session
 
 API_BASE = "http://localhost:8000"
 SUPPORTED_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx"}
@@ -11,12 +10,14 @@ SUPPORTED_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx"}
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def get_active_scope() -> dict:
-    """Returns {projects: [...], subfolders: [...]} checked by user."""
-    return user_session.get("active_scope", {"projects": [], "subfolders": []})
-
-
-def set_active_scope(scope: dict) -> None:
-    user_session.set("active_scope", scope)
+    """Reads the active scope from the FastAPI backend (set by the file panel)."""
+    try:
+        resp = httpx.get(f"{API_BASE}/scope", timeout=3)
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return {"projects": [], "subfolders": []}
 
 
 def scope_label(scope: dict) -> str:
@@ -34,7 +35,6 @@ def scope_label(scope: dict) -> str:
 
 @cl.on_chat_start
 async def on_start():
-    user_session.set("active_scope", {"projects": [], "subfolders": []})
 
     await cl.Message(
         content=(

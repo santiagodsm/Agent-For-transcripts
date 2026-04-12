@@ -14,6 +14,9 @@ from TranscriptAgent.knowledge.document_store import DocumentStore
 
 app = FastAPI(title="MeetingMind API")
 
+# In-memory scope store (single-user local app)
+_active_scope: dict = {"projects": [], "subfolders": []}
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -207,3 +210,22 @@ def get_tree():
             "subfolders": sf_nodes,
         })
     return tree
+
+
+# ── Active scope (shared between file panel and Chainlit) ─────────────────────
+
+class ScopeUpdate(BaseModel):
+    projects: list[str] = []
+    subfolders: list[str] = []  # format: "project/subfolder"
+
+
+@app.get("/scope")
+def get_scope():
+    return _active_scope
+
+
+@app.put("/scope")
+def set_scope(body: ScopeUpdate):
+    global _active_scope
+    _active_scope = {"projects": body.projects, "subfolders": body.subfolders}
+    return _active_scope

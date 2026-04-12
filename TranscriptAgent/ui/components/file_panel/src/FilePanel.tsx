@@ -81,9 +81,13 @@ export default function FilePanel() {
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
   }, [fetchTree]);
 
-  // Notify Chainlit of scope change
+  // Push scope to API whenever it changes so Chainlit can read it
   useEffect(() => {
-    window.parent?.postMessage({ type: "scope_change", scope }, "*");
+    fetch(`${API}/scope`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(scope),
+    }).catch(() => {});
   }, [scope]);
 
   // ── Scope toggling ─────────────────────────────────────────────────────────
