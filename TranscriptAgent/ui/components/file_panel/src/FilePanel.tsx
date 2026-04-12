@@ -77,7 +77,7 @@ export default function FilePanel() {
 
   useEffect(() => {
     fetchTree();
-    pollRef.current = setInterval(fetchTree, 2000);
+    pollRef.current = setInterval(fetchTree, 5000);
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
   }, [fetchTree]);
 
