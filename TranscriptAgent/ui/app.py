@@ -3,6 +3,9 @@ from __future__ import annotations
 import httpx
 import chainlit as cl
 
+from TranscriptAgent.config import load_settings
+from TranscriptAgent.ui.data_layer import SQLiteDataLayer
+
 API_BASE = "http://localhost:8000"
 SUPPORTED_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx"}
 
@@ -12,6 +15,15 @@ CONFIDENCE_EMOJI = {
     "low": "🔴",
     "not_found": "⬛",
 }
+
+
+# ── Data layer (chat history persistence) ─────────────────────────────────────
+
+@cl.data_layer
+def get_data_layer() -> SQLiteDataLayer:
+    settings = load_settings()
+    db_path = settings.data_dir / "chat_history.db"
+    return SQLiteDataLayer(db_path=db_path)
 
 
 # ── Scope helpers ─────────────────────────────────────────────────────────────
@@ -77,14 +89,16 @@ async def on_message(message: cl.Message):
 
     # Load conversation memory for this scope
     from TranscriptAgent.agents.memory import ConversationMemory
-    from TranscriptAgent.config import load_settings
     settings = load_settings()
     memory = ConversationMemory(max_turns=settings.memory_max_turns)
     history = memory.get_history(current_key)
 
-    # Classify intent
+    # ── Step 1: Classify intent ───────────────────────────────────────────────
     from TranscriptAgent.agents.intent import classify_intent
-    intent_result = classify_intent(question, history=history)
+
+    async with cl.Step(name="Classifying intent", type="tool") as step:
+        intent_result = classify_intent(question, history=history)
+        step.output = f"**{intent_result.intent}** — {intent_result.reason}"
 
     # ── Conversational ────────────────────────────────────────────────────────
     if intent_result.intent == "conversational":
@@ -114,9 +128,7 @@ async def on_message(message: cl.Message):
     # ── Investigative / Correction ────────────────────────────────────────────
     correction_hint = intent_result.hint if intent_result.intent == "correction" else None
 
-    thinking = await cl.Message(content="Searching your meetings...").send()
-
-    from TranscriptAgent.agents.retriever import MultiRoundRetriever
+    from TranscriptAgent.agents.retriever import MultiRoundRetriever, RetrievalResult
     from TranscriptAgent.agents.synthesizer import Synthesizer
     from TranscriptAgent.knowledge.document_store import DocumentStore
     from TranscriptAgent.knowledge.graph import KnowledgeGraph
@@ -126,43 +138,56 @@ async def on_message(message: cl.Message):
     graph = KnowledgeGraph(db_path=settings.graph_db_path, graph_path=settings.graph_path)
     vectors = VectorStore(settings.vector_db_path)
 
-    # Merge results across all active projects
+    # ── Step 2: Retrieve ──────────────────────────────────────────────────────
     all_segments: list[dict] = []
     rounds_used = 0
     exhausted = True
 
     projects = scope["projects"] if scope["projects"] else [None]
-    for project in projects:
-        retriever = MultiRoundRetriever(
-            doc_store=doc_store,
-            graph=graph,
-            vectors=vectors,
+
+    async with cl.Step(name="Searching meetings", type="tool") as step:
+        step.input = question
+        for project in projects:
+            retriever = MultiRoundRetriever(
+                doc_store=doc_store,
+                graph=graph,
+                vectors=vectors,
+                max_rounds=settings.max_retrieval_rounds,
+            )
+            result = retriever.search(question, project=project, correction_hint=correction_hint)
+            existing_ids = {s["segment_id"] for s in all_segments}
+            all_segments.extend(s for s in result.segments if s["segment_id"] not in existing_ids)
+            rounds_used = max(rounds_used, result.rounds_used)
+            if not result.exhausted:
+                exhausted = False
+
+        merged = RetrievalResult(
+            segments=all_segments,
+            rounds_used=rounds_used,
+            exhausted=exhausted,
+        )
+
+        seg_count = len(all_segments)
+        if seg_count:
+            topics = list({s["topic"] for s in all_segments[:5]})
+            step.output = (
+                f"Found **{seg_count}** relevant segment(s) in {rounds_used} round(s).\n"
+                f"Topics: {', '.join(topics)}"
+            )
+        else:
+            step.output = f"No segments found after {rounds_used} round(s)."
+
+    # ── Step 3: Synthesize ────────────────────────────────────────────────────
+    async with cl.Step(name="Synthesizing answer", type="tool") as step:
+        synth = Synthesizer()
+        synthesis = synth.synthesize(
+            question,
+            merged,
+            history=history,
             max_rounds=settings.max_retrieval_rounds,
         )
-        result = retriever.search(question, project=project, correction_hint=correction_hint)
-        existing_ids = {s["segment_id"] for s in all_segments}
-        all_segments.extend(s for s in result.segments if s["segment_id"] not in existing_ids)
-        rounds_used = max(rounds_used, result.rounds_used)
-        if not result.exhausted:
-            exhausted = False
-
-    from TranscriptAgent.agents.retriever import RetrievalResult
-    merged = RetrievalResult(
-        segments=all_segments,
-        rounds_used=rounds_used,
-        exhausted=exhausted,
-    )
-
-    # Synthesize
-    synth = Synthesizer()
-    synthesis = synth.synthesize(
-        question,
-        merged,
-        history=history,
-        max_rounds=settings.max_retrieval_rounds,
-    )
-
-    await thinking.remove()
+        conf = synthesis.confidence
+        step.output = f"Confidence: **{conf['level']}** — {conf['explanation']}"
 
     # ── Format response ───────────────────────────────────────────────────────
     lines = [synthesis.answer]
@@ -175,7 +200,6 @@ async def on_message(message: cl.Message):
                 f" — *{src.get('excerpt', '')}*"
             )
 
-    conf = synthesis.confidence
     emoji = CONFIDENCE_EMOJI.get(conf["level"], "⬜")
     lines.append(f"\n---\n{emoji} **Confidence: {conf['level'].replace('_', ' ').title()}** — {conf['explanation']}")
 
