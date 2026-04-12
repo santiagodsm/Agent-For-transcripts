@@ -123,7 +123,7 @@ async def on_message(message: cl.Message):
     from TranscriptAgent.knowledge.vector_store import VectorStore
 
     doc_store = DocumentStore(settings.db_path)
-    graph = KnowledgeGraph(settings.graph_path)
+    graph = KnowledgeGraph(db_path=settings.graph_db_path, graph_path=settings.graph_path)
     vectors = VectorStore(settings.vector_db_path)
 
     # Merge results across all active projects

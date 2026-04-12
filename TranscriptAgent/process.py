@@ -20,7 +20,7 @@ from TranscriptAgent.schemas import Idea
 def ingest_file(path: str | Path, project: str) -> dict:
     settings = load_settings()
     doc_store = DocumentStore(settings.db_path)
-    graph = KnowledgeGraph(settings.graph_path)
+    graph = KnowledgeGraph(db_path=settings.graph_db_path, graph_path=settings.graph_path)
     vectors = VectorStore(settings.vector_db_path)
 
     transcript = load_transcript(path, project)

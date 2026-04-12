@@ -12,7 +12,7 @@ from TranscriptAgent.knowledge.vector_store import VectorStore
 def run_research(query: str, project: str | None = None) -> dict:
     settings = load_settings()
     docs = DocumentStore(settings.db_path)
-    graph = KnowledgeGraph(settings.graph_path)
+    graph = KnowledgeGraph(db_path=settings.graph_db_path, graph_path=settings.graph_path)
     vectors = VectorStore(settings.vector_db_path)
 
     terms = [t.strip().lower() for t in query.split() if len(t.strip()) > 2]

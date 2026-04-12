@@ -14,7 +14,8 @@ class Settings:
     # Storage
     data_dir: Path = Path(os.getenv("DATA_DIR", "./data"))
     db_path: Path = Path(os.getenv("DB_PATH", "./data/knowledge.db"))
-    graph_path: Path = Path(os.getenv("GRAPH_PATH", "./data/graph.json"))
+    graph_path: Path = Path(os.getenv("GRAPH_PATH", "./data/graph.json"))   # legacy, used for migration only
+    graph_db_path: Path = Path(os.getenv("GRAPH_DB_PATH", "./data/graph.db"))
     vector_db_path: Path = Path(os.getenv("VECTOR_DB_PATH", "./data/vector.db"))
     output_dir: Path = Path(os.getenv("OUTPUT_DIR", "./data/outputs"))
     half_life_days: int = int(os.getenv("HALF_LIFE_DAYS", "30"))

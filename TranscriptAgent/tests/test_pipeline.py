@@ -9,7 +9,7 @@ from TranscriptAgent.process import ingest_file
 from TranscriptAgent.schemas import Idea
 
 
-FIXTURE = Path("tests/fixtures/sample_meeting.txt")
+FIXTURE = Path(__file__).parent / "fixtures" / "sample_meeting.txt"
 
 
 def test_loader_parses_turns():
