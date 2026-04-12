@@ -7,3 +7,7 @@ venv/
 *.sqlite
 data/
 TranscriptAgent/data/
+*.egg-info/
+node_modules/
+dist/
+
