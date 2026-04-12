@@ -10,4 +10,5 @@ TranscriptAgent/data/
 *.egg-info/
 node_modules/
 dist/
+HOW_IT_WORKS.md
 

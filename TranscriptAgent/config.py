@@ -26,6 +26,9 @@ class Settings:
     openai_base_url: str = os.getenv("OPENAI_BASE_URL", "")
     model_segmentation: str = os.getenv("MODEL_SEGMENTATION", "claude-sonnet-4-6")
     model_extraction: str = os.getenv("MODEL_EXTRACTION", "claude-haiku-4-5-20251001")
+    model_chat: str = os.getenv("MODEL_CHAT", "claude-sonnet-4-6")
+    max_retrieval_rounds: int = int(os.getenv("MAX_RETRIEVAL_ROUNDS", "3"))
+    memory_max_turns: int = int(os.getenv("MEMORY_MAX_TURNS", "20"))
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

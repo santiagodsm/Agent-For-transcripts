@@ -6,11 +6,17 @@ import chainlit as cl
 API_BASE = "http://localhost:8000"
 SUPPORTED_EXTENSIONS = {".txt", ".vtt", ".srt", ".docx"}
 
+CONFIDENCE_EMOJI = {
+    "high": "🟢",
+    "moderate": "🟡",
+    "low": "🔴",
+    "not_found": "⬛",
+}
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+
+# ── Scope helpers ─────────────────────────────────────────────────────────────
 
 def get_active_scope() -> dict:
-    """Reads the active scope from the FastAPI backend (set by the file panel)."""
     try:
         resp = httpx.get(f"{API_BASE}/scope", timeout=3)
         if resp.status_code == 200:
@@ -20,31 +26,26 @@ def get_active_scope() -> dict:
     return {"projects": [], "subfolders": []}
 
 
+def scope_key(scope: dict) -> str:
+    from TranscriptAgent.agents.memory import ConversationMemory
+    return ConversationMemory.scope_key(scope["projects"], scope["subfolders"])
+
+
 def scope_label(scope: dict) -> str:
-    if not scope["projects"] and not scope["subfolders"]:
-        return "No project selected"
-    parts = []
-    for p in scope["projects"]:
-        parts.append(p)
-    for s in scope["subfolders"]:
-        parts.append(s)
-    return ", ".join(parts)
+    parts = scope["projects"] + scope["subfolders"]
+    return ", ".join(parts) if parts else "none"
 
 
 # ── Session start ─────────────────────────────────────────────────────────────
 
 @cl.on_chat_start
 async def on_start():
-
+    cl.user_session.set("last_scope_key", "")
     await cl.Message(
         content=(
             "**MeetingMind** is ready.\n\n"
-            "Use the panel on the right to:\n"
-            "- Create a project and subfolders\n"
-            "- Upload or drop transcript files\n"
-            "- Hit **Process** to ingest pending files\n"
-            "- Check projects/subfolders to set your chat scope\n\n"
-            "Then ask me anything about your meetings."
+            "Select a project in the file panel, then ask me anything about your meetings.\n"
+            "I can also chat — just say hello."
         )
     ).send()
 
@@ -53,88 +54,143 @@ async def on_start():
 
 @cl.on_message
 async def on_message(message: cl.Message):
-    scope = get_active_scope()
-
     # Handle file uploads dropped into chat
     if message.elements:
-        await _handle_uploads(message.elements, scope)
-        return
-
-    if not scope["projects"] and not scope["subfolders"]:
-        await cl.Message(
-            content="No project is active. Select a project or subfolder in the panel on the right first."
-        ).send()
+        await _handle_uploads(message.elements)
         return
 
     question = message.content.strip()
     if not question:
         return
 
-    # Determine which projects to search
-    projects = scope["projects"] if scope["projects"] else [None]
+    scope = get_active_scope()
+    current_key = scope_key(scope)
+    last_key = cl.user_session.get("last_scope_key", "")
 
-    thinking = await cl.Message(content="Searching your meetings...").send()
-
-    from TranscriptAgent.agents.router import classify_intent
-    from TranscriptAgent.agents.research import run_research
-    from TranscriptAgent.agents.content import build_structured_content
-    from TranscriptAgent.agents.presentation import generate_presentation_files
-    from TranscriptAgent.config import load_settings
-
-    intent = classify_intent(question)
-
-    # Merge research across all active projects
-    all_context = []
-    all_segments = []
-    for project in projects:
-        result = run_research(question, project=project)
-        all_context.extend(result.get("context", []))
-        all_segments.extend(result.get("segments", []))
-
-    await thinking.remove()
-
-    if not all_context:
+    # Detect scope change mid-conversation
+    if last_key and current_key != last_key:
+        label = scope_label(scope)
         await cl.Message(
-            content="I couldn't find relevant content in your meetings. Try ingesting more transcripts or broadening your scope."
+            content=f"**Scope changed** → now searching: **{label}**"
+        ).send()
+    cl.user_session.set("last_scope_key", current_key)
+
+    # Load conversation memory for this scope
+    from TranscriptAgent.agents.memory import ConversationMemory
+    from TranscriptAgent.config import load_settings
+    settings = load_settings()
+    memory = ConversationMemory(max_turns=settings.memory_max_turns)
+    history = memory.get_history(current_key)
+
+    # Classify intent
+    from TranscriptAgent.agents.intent import classify_intent
+    intent_result = classify_intent(question, history=history)
+
+    # ── Conversational ────────────────────────────────────────────────────────
+    if intent_result.intent == "conversational":
+        from TranscriptAgent.llm.client import get_client
+        client = get_client()
+        system = (
+            "You are MeetingMind, a helpful meeting intelligence assistant. "
+            "When not answering questions about meetings, be friendly and conversational."
+        )
+        history_text = "\n".join(
+            f"{t['role'].upper()}: {t['content']}" for t in history[-6:]
+        )
+        user = f"{history_text}\nUSER: {question}" if history_text else question
+        response = client.complete(model=settings.model_chat, system=system, user=user)
+        memory.add_turn(current_key, role="user", content=question)
+        memory.add_turn(current_key, role="assistant", content=response)
+        await cl.Message(content=response).send()
+        return
+
+    # ── Check scope is set ────────────────────────────────────────────────────
+    if not scope["projects"] and not scope["subfolders"]:
+        await cl.Message(
+            content="No project is active. Select one in the file panel on the right first."
         ).send()
         return
 
-    if intent == "question":
-        lines = [f"**Active scope:** {scope_label(scope)}\n"]
-        for item in all_context[:8]:
-            lines.append(f"> {item['citation']}")
-            lines.append(f"{item['text'][:400]}\n")
-        await cl.Message(content="\n".join(lines)).send()
+    # ── Investigative / Correction ────────────────────────────────────────────
+    correction_hint = intent_result.hint if intent_result.intent == "correction" else None
 
-    elif intent in {"content_generation", "analysis"}:
-        merged = {"project": scope_label(scope), "segments": all_segments, "context": all_context}
-        content = build_structured_content(merged, tone="executive")
-        lines = [f"# {content['title']}\n"]
-        for section in content["sections"]:
-            lines.append(f"## {section['heading']}")
-            lines.append(section["key_point"])
-            for bullet in section.get("bullets", []):
-                lines.append(f"- {bullet}")
-            lines.append(f"*{section['citation']}*\n")
-        await cl.Message(content="\n".join(lines)).send()
+    thinking = await cl.Message(content="Searching your meetings...").send()
 
-    elif intent == "presentation":
-        settings = load_settings()
-        merged = {"project": scope_label(scope), "segments": all_segments, "context": all_context}
-        content = build_structured_content(merged, tone="executive")
-        files = generate_presentation_files(content, settings.output_dir)
-        md_path = files["markdown"]
-        md_text = open(md_path).read()
-        elements = [cl.Text(name="presentation.md", content=md_text, display="inline")]
-        await cl.Message(
-            content=f"Presentation generated: `{md_path}`",
-            elements=elements,
-        ).send()
+    from TranscriptAgent.agents.retriever import MultiRoundRetriever
+    from TranscriptAgent.agents.synthesizer import Synthesizer
+    from TranscriptAgent.knowledge.document_store import DocumentStore
+    from TranscriptAgent.knowledge.graph import KnowledgeGraph
+    from TranscriptAgent.knowledge.vector_store import VectorStore
+
+    doc_store = DocumentStore(settings.db_path)
+    graph = KnowledgeGraph(settings.graph_path)
+    vectors = VectorStore(settings.vector_db_path)
+
+    # Merge results across all active projects
+    all_segments: list[dict] = []
+    rounds_used = 0
+    exhausted = True
+
+    projects = scope["projects"] if scope["projects"] else [None]
+    for project in projects:
+        retriever = MultiRoundRetriever(
+            doc_store=doc_store,
+            graph=graph,
+            vectors=vectors,
+            max_rounds=settings.max_retrieval_rounds,
+        )
+        result = retriever.search(question, project=project, correction_hint=correction_hint)
+        existing_ids = {s["segment_id"] for s in all_segments}
+        all_segments.extend(s for s in result.segments if s["segment_id"] not in existing_ids)
+        rounds_used = max(rounds_used, result.rounds_used)
+        if not result.exhausted:
+            exhausted = False
+
+    from TranscriptAgent.agents.retriever import RetrievalResult
+    merged = RetrievalResult(
+        segments=all_segments,
+        rounds_used=rounds_used,
+        exhausted=exhausted,
+    )
+
+    # Synthesize
+    synth = Synthesizer()
+    synthesis = synth.synthesize(
+        question,
+        merged,
+        history=history,
+        max_rounds=settings.max_retrieval_rounds,
+    )
+
+    await thinking.remove()
+
+    # ── Format response ───────────────────────────────────────────────────────
+    lines = [synthesis.answer]
+
+    if synthesis.sources:
+        lines.append("\n**Sources:**")
+        for src in synthesis.sources:
+            lines.append(
+                f"- [{src.get('project')} | {src.get('meeting_title')} | {src.get('topic')}]"
+                f" — *{src.get('excerpt', '')}*"
+            )
+
+    conf = synthesis.confidence
+    emoji = CONFIDENCE_EMOJI.get(conf["level"], "⬜")
+    lines.append(f"\n---\n{emoji} **Confidence: {conf['level'].replace('_', ' ').title()}** — {conf['explanation']}")
+
+    response_text = "\n".join(lines)
+
+    memory.add_turn(current_key, role="user", content=question)
+    memory.add_turn(current_key, role="assistant", content=synthesis.answer)
+
+    await cl.Message(content=response_text).send()
 
 
-# ── File upload handling ───────────────────────────────────────────────────────
+# ── File upload handling ──────────────────────────────────────────────────────
 
-async def _handle_uploads(elements: list, scope: dict) -> None:
+async def _handle_uploads(elements: list) -> None:
+    scope = get_active_scope()
     project = scope["projects"][0] if scope["projects"] else None
 
     if not project:
@@ -144,18 +200,16 @@ async def _handle_uploads(elements: list, scope: dict) -> None:
         return
 
     subfolder = scope["subfolders"][0].split("/")[-1] if scope["subfolders"] else ""
+    uploaded, skipped = [], []
 
-    uploaded = []
-    skipped = []
     for el in elements:
         if not hasattr(el, "path") or not el.path:
             continue
-        from pathlib import Path as _Path
-        p = _Path(el.path)
+        from pathlib import Path
+        p = Path(el.path)
         if p.suffix.lower() not in SUPPORTED_EXTENSIONS:
             skipped.append(el.name)
             continue
-
         with open(p, "rb") as f:
             files = [("files", (el.name, f, "application/octet-stream"))]
             async with httpx.AsyncClient() as client:
@@ -170,11 +224,10 @@ async def _handle_uploads(elements: list, scope: dict) -> None:
         else:
             skipped.append(el.name)
 
-    msg_parts = []
+    parts = []
     if uploaded:
-        msg_parts.append(f"Registered **{len(uploaded)}** file(s) as pending: {', '.join(uploaded)}")
-        msg_parts.append("Hit **Process** in the panel to ingest them.")
+        parts.append(f"Registered **{len(uploaded)}** file(s) as pending: {', '.join(uploaded)}")
+        parts.append("Hit **Process** in the panel to ingest them.")
     if skipped:
-        msg_parts.append(f"Skipped (unsupported format): {', '.join(skipped)}")
-
-    await cl.Message(content="\n".join(msg_parts) or "No files processed.").send()
+        parts.append(f"Skipped (unsupported format): {', '.join(skipped)}")
+    await cl.Message(content="\n".join(parts) or "No files processed.").send()
