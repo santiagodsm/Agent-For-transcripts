@@ -70,7 +70,7 @@ Answer the question based on the excerpts above."""
                 model=settings.model_chat,
                 system=SYSTEM,
                 user=user,
-                max_tokens=2048,
+                max_tokens=4096,
             )
             data = parse_json_response(raw)
             return SynthesisResult(
@@ -128,8 +128,9 @@ Answer the question based on the excerpts above."""
     def _format_context(self, segments: list[dict]) -> str:
         parts = []
         for s in segments[:8]:
+            text = s['full_text'][:1500]  # cap per-segment to keep total context manageable
             parts.append(
-                f"[{s['project']} | {s['meeting_title']} | {s['meeting_date']} | {s['topic']}]\n{s['full_text']}"
+                f"[{s['project']} | {s['meeting_title']} | {s['meeting_date']} | {s['topic']}]\n{text}"
             )
         return "\n\n---\n\n".join(parts)
 
