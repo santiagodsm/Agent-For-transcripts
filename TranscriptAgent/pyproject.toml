@@ -16,10 +16,10 @@ watch = ["watchdog>=4.0"]
 docx = ["python-docx>=1.1"]
 
 [tool.setuptools]
-package-dir = {"" = "."}
+package-dir = {"" = ".."}
 
 [tool.setuptools.packages.find]
-where = ["."]
+where = [".."]
 include = ["TranscriptAgent*"]
 
 [tool.pytest.ini_options]
