@@ -19,7 +19,7 @@ echo "Starting MeetingMind..."
 
 # 1. FastAPI backend (port 8000)
 uvicorn TranscriptAgent.api.server:app --host 0.0.0.0 --port 8000 --reload \
-  --log-config api/log_config.yaml &
+  --no-access-log &
 API_PID=$!
 echo "  API server    → http://localhost:8000"
 
